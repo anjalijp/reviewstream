@@ -1,0 +1,9 @@
+# macOS
+.DS_Store
+
+# Full dataset (~100 MB) - see README for how to get it. The small sample is committed.
+data/*
+!data/sample_reviews.csv
+
+# Build output
+bin/

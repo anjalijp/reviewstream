@@ -1,45 +1,73 @@
-version: '3.8'
-networks:
-  kafka_network:
-    driver: bridge
+name: reviewstream
+
 services:
-  zookeeper:
-    image: confluentinc/cp-zookeeper:latest
-    networks:
-      - kafka_network
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-
+  # Single-node Kafka in KRaft mode: the broker manages its own metadata,
+  # so ZooKeeper is no longer needed (it was removed in Kafka 4.0).
+  # Kafka is only reachable inside this Compose network, as kafka:9092.
   kafka:
-    image: confluentinc/cp-kafka:latest
-    depends_on:
-      - zookeeper
-    ports:
-      - "9092:9092"
+    image: apache/kafka:4.4.0
     environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      # Who this node is and what it does: one node acting as broker and controller.
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Ports: 9092 for clients, 9093 for controller traffic.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      # Default is 3 copies, which one broker can't satisfy: consumer groups would never work.
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-    networks:
-      - kafka_network
+      # Topics must be created on purpose (by kafka-init below), never by a typo.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
 
+  # One-shot setup job: creates the topic, then exits. Safe to run again.
+  kafka-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: >
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092
+      --create --if-not-exists --topic reviews --partitions 3 --replication-factor 1
+    restart: "no"
+
+  # The services' defaults (broker kafka:9092, topic "reviews",
+  # group "review-consumer-group") live in internal/config and match this file.
+  # A bare name such as `- LOG_LEVEL` passes your shell's value through if set;
+  # if not set, the service uses its own default.
+
+  # One-shot job: replays the CSV into Kafka, then exits.
   producer:
     build:
       context: .
-      dockerfile: kafka-producer/Dockerfile
-    platform: linux/arm64/v8
+      args:
+        SERVICE: producer
     depends_on:
-      - kafka
-    networks:
-      - kafka_network
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      - CSV_PATH=/data/${REVIEWS_FILE:-sample_reviews.csv}
+      - LOG_LEVEL
+    volumes:
+      - ./data:/data:ro
+    restart: "no"
 
   consumer:
     build:
       context: .
-      dockerfile: kafka-consumer/Dockerfile
-    platform: linux/arm64/v8
+      args:
+        SERVICE: consumer
     depends_on:
-      - kafka
-    networks:
-      - kafka_network
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      - LOG_LEVEL
+    restart: unless-stopped
+    stop_grace_period: 15s
