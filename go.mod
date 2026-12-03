@@ -1,7 +1,5 @@
-module github.com/bigdata1
+module github.com/anjalijp/reviewstream
 
-go 1.23.5
+go 1.27.0
 
-require github.com/confluentinc/confluent-kafka-go v1.9.2
-
-replace github.com/bigdata1/kafka-producer => ./kafka-producer
+require github.com/confluentinc/confluent-kafka-go/v2 v2.16.1
