@@ -1,51 +1,75 @@
 package models
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// Review is one guest review of an Airbnb listing.
+const DateLayout = "2006-01-02"
+
+// Review is one guest review. IDs are strings in JSON because they exceed 2^53,
+// which JavaScript numbers cannot represent exactly.
 type Review struct {
-	ListingID    string `json:"listing_id"`
-	ID           string `json:"id"`
+	ListingID    int64  `json:"listing_id,string"`
+	ID           int64  `json:"id,string"`
 	Date         string `json:"date"`
-	ReviewerID   string `json:"reviewer_id"`
+	ReviewerID   int64  `json:"reviewer_id,string"`
 	ReviewerName string `json:"reviewer_name"`
 	Comments     string `json:"comments"`
 }
 
-// CSVColumns is the header the producer expects in the input file.
 var CSVColumns = []string{"listing_id", "id", "date", "reviewer_id", "reviewer_name", "comments"}
 
-// ReviewFromRecord converts one CSV row into a Review.
-// It rejects rows with the wrong number of columns or missing IDs, since
-// those can't be keyed or de-duplicated downstream.
+// ReviewFromRecord parses and validates one CSV row.
 func ReviewFromRecord(record []string) (Review, error) {
 	if len(record) != len(CSVColumns) {
 		return Review{}, fmt.Errorf("expected %d columns, got %d", len(CSVColumns), len(record))
 	}
-	r := Review{
-		ListingID:    strings.TrimSpace(record[0]),
-		ID:           strings.TrimSpace(record[1]),
-		Date:         strings.TrimSpace(record[2]),
-		ReviewerID:   strings.TrimSpace(record[3]),
-		ReviewerName: record[4],
-		Comments:     record[5],
+	var r Review
+	var err error
+	if r.ListingID, err = parseID("listing_id", record[0]); err != nil {
+		return Review{}, err
 	}
-	if r.ListingID == "" || r.ID == "" {
-		return Review{}, fmt.Errorf("listing_id and id are required")
+	if r.ID, err = parseID("id", record[1]); err != nil {
+		return Review{}, err
 	}
-	return r, nil
+	if r.ReviewerID, err = parseID("reviewer_id", record[3]); err != nil {
+		return Review{}, err
+	}
+	r.Date = strings.TrimSpace(record[2])
+	r.ReviewerName = record[4]
+	r.Comments = record[5]
+	return r, r.Validate()
 }
 
-// ValidateHeader checks that the CSV header matches CSVColumns.
+// Validate checks the IDs are positive and the date is YYYY-MM-DD.
+func (r Review) Validate() error {
+	if r.ID <= 0 || r.ListingID <= 0 {
+		return errors.New("id and listing_id must be positive")
+	}
+	if _, err := time.Parse(DateLayout, r.Date); err != nil {
+		return fmt.Errorf("invalid date %q", r.Date)
+	}
+	return nil
+}
+
+func parseID(name, s string) (int64, error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s %q is not a valid id", name, s)
+	}
+	return n, nil
+}
+
 func ValidateHeader(header []string) error {
 	if len(header) != len(CSVColumns) {
 		return fmt.Errorf("expected header %v, got %v", CSVColumns, header)
 	}
 	for i, col := range CSVColumns {
-		// The first column may carry a UTF-8 BOM if the file was exported from Excel.
+		// Excel exports may start with a byte-order mark.
 		if strings.TrimPrefix(strings.TrimSpace(header[i]), "\ufeff") != col {
 			return fmt.Errorf("expected header %v, got %v", CSVColumns, header)
 		}

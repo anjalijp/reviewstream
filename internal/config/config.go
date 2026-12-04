@@ -1,8 +1,4 @@
-// Package config loads service settings from environment variables.
-//
-// Every setting has a default that works with docker-compose, so the
-// services start with zero configuration but can be pointed elsewhere
-// (another broker, a different CSV) without a rebuild.
+// Package config loads settings from environment variables, with defaults for docker-compose.
 package config
 
 import (
@@ -17,9 +13,10 @@ type Config struct {
 	KafkaConsumerGroup string
 	CSVPath            string
 	LogLevel           string
+	DatabaseURL        string
+	HTTPAddr           string
 }
 
-// Load reads the configuration from the environment and validates it.
 func Load() (*Config, error) {
 	cfg := &Config{
 		KafkaBroker:        getString("KAFKA_BROKER", "kafka:9092"),
@@ -27,6 +24,9 @@ func Load() (*Config, error) {
 		KafkaConsumerGroup: getString("KAFKA_CONSUMER_GROUP", "review-consumer-group"),
 		CSVPath:            getString("CSV_PATH", "data/sample_reviews.csv"),
 		LogLevel:           getString("LOG_LEVEL", "info"),
+		// No password here: the Postgres driver reads it from PGPASSWORD.
+		DatabaseURL: getString("DATABASE_URL", "postgres://reviewstream@postgres:5432/reviewstream?sslmode=disable"),
+		HTTPAddr:    getString("HTTP_ADDR", ":8080"),
 	}
 	if errs := cfg.validate(); len(errs) > 0 {
 		return nil, fmt.Errorf("invalid configuration: %w", errors.Join(errs...))
@@ -34,8 +34,7 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-// validate reports every problem at once, so a misconfigured service
-// can be fixed in one go instead of one error per restart.
+// validate reports every problem at once.
 func (c *Config) validate() []error {
 	var errs []error
 	if c.KafkaBroker == "" {
@@ -46,6 +45,12 @@ func (c *Config) validate() []error {
 	}
 	if c.KafkaConsumerGroup == "" {
 		errs = append(errs, errors.New("KAFKA_CONSUMER_GROUP must not be empty"))
+	}
+	if c.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL must not be empty"))
+	}
+	if c.HTTPAddr == "" {
+		errs = append(errs, errors.New("HTTP_ADDR must not be empty"))
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":

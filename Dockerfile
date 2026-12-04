@@ -1,9 +1,5 @@
 # syntax=docker/dockerfile:1
-# One Dockerfile for both services: pick which binary to build with
-#   docker build --build-arg SERVICE=producer .
-#
-# Stage 1 compiles with the full Go toolchain; stage 2 ships only the binary,
-# so the runtime image is small and has no compiler, shell or package manager.
+# Usage: docker build --build-arg SERVICE=producer|consumer|api .
 
 ARG GO_VERSION=1.27.4
 
@@ -11,15 +7,13 @@ FROM golang:${GO_VERSION}-trixie AS build
 ARG SERVICE
 WORKDIR /src
 
-# Download modules first so this layer is cached until go.mod/go.sum change.
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY cmd ./cmd
 COPY internal ./internal
 
-# confluent-kafka-go wraps librdkafka (C), so cgo must be on. The bundled static
-# librdkafka targets glibc, which is why the runtime image below is Debian-based.
+# librdkafka is C, so cgo is on; it needs glibc, hence a Debian runtime image.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     test -n "$SERVICE" && \

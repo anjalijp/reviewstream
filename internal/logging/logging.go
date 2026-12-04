@@ -1,5 +1,4 @@
-// Package logging sets up structured JSON logs so they can be shipped to a
-// log aggregator and filtered by field instead of grepped.
+// Package logging sets up structured JSON logs.
 package logging
 
 import (

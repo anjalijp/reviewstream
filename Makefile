@@ -1,23 +1,19 @@
-.PHONY: up down logs replay-full build vet dev-consumer
+.PHONY: up down logs build vet dev-consumer psql
 
 GO_IMAGE := golang:1.27.4-trixie
-# Runs Go inside a container: no Go or C toolchain needed on your machine.
-# The two named volumes cache downloads and compiled packages between runs.
+# Runs Go in a container, so only Docker is needed locally.
 GO_RUN := docker run --rm -v "$(CURDIR)":/src -w /src -v rs-gomod:/go/pkg/mod -v rs-gobuild:/root/.cache/go-build
 
-up:            ## start Kafka + consumer and replay the sample CSV
+up:            ## start everything (Kafka, Postgres, consumer, API) and replay the sample CSV
 	docker compose up -d --build
 
-down:          ## stop everything and delete Kafka data
+down:          ## stop everything and delete Kafka and database data
 	docker compose down -v
 
 logs:          ## follow consumer logs
 	docker compose logs -f consumer
 
-replay-full:   ## replay the full dataset (needs data/reviews.csv)
-	REVIEWS_FILE=reviews.csv docker compose run --rm producer
-
-build:         ## build both images
+build:         ## build all three images
 	docker compose build
 
 vet:           ## static checks
@@ -26,3 +22,6 @@ vet:           ## static checks
 dev-consumer:  ## run the consumer from source on the Compose network (needs `make up`)
 	$(GO_RUN) -it --network reviewstream_default -e KAFKA_BROKER=kafka:9092 -e KAFKA_CONSUMER_GROUP=dev -e LOG_LEVEL=debug \
 		$(GO_IMAGE) sh -c "go build -o /tmp/consumer ./cmd/consumer && exec /tmp/consumer"
+
+psql:          ## open a SQL prompt on the reviews database
+	docker compose exec postgres psql -U reviewstream
