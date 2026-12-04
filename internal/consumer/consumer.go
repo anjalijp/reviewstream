@@ -1,4 +1,4 @@
-// Package consumer reads review events from Kafka.
+// Package consumer reads review events from Kafka and writes them to the database.
 package consumer
 
 import (
@@ -17,15 +17,19 @@ import (
 
 const (
 	pollTimeout   = 500 * time.Millisecond
+	writeTimeout  = 5 * time.Second
 	progressEvery = 10_000
 )
 
-// Run consumes until ctx is cancelled.
-//
-// Offsets are stored only after a message has been handled and then committed in the
-// background, which gives at-least-once processing: a crash may replay a few messages,
-// but never loses one. Downstream writes therefore need to be idempotent.
-func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
+// ReviewWriter is where consumed reviews are written.
+type ReviewWriter interface {
+	UpsertReview(ctx context.Context, r models.Review) error
+}
+
+// Run consumes until ctx is cancelled. Offsets are stored only after a successful
+// write (at-least-once), so writes must be idempotent. A failed write stops the
+// consumer, and the message is re-read after the restart.
+func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, w ReviewWriter) error {
 	c, err := kafka.NewConsumer(&kafka.ConfigMap{
 		"bootstrap.servers":        cfg.KafkaBroker,
 		"group.id":                 cfg.KafkaConsumerGroup,
@@ -61,16 +65,31 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 				continue
 			}
 
-			if err := handle(msg, log); err != nil {
-				// A message that can never be parsed would block the partition forever if we
-				// retried it, so log it and move on. (A dead-letter topic would be the next step.)
+			review, err := decode(msg)
+			if err != nil {
+				// Unparseable: skip it, or it would block the partition forever.
 				invalid++
 				log.Warn("skipping invalid message",
 					"partition", msg.TopicPartition.Partition,
 					"offset", msg.TopicPartition.Offset,
 					"err", err)
 			} else {
+				// Database error: keep the offset unstored and exit, so the message is re-read.
+				wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+				err := w.UpsertReview(wctx, review)
+				cancel()
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil // shutting down
+					}
+					return fmt.Errorf("write review %d: %w", review.ID, err)
+				}
 				consumed++
+				log.Debug("stored review",
+					"review_id", review.ID,
+					"listing_id", review.ListingID,
+					"partition", msg.TopicPartition.Partition,
+					"offset", msg.TopicPartition.Offset)
 				if consumed%progressEvery == 0 {
 					log.Info("progress", "consumed", consumed, "invalid", invalid)
 				}
@@ -83,8 +102,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return nil
 	}()
 
-	// Close commits the stored offsets and leaves the group cleanly, so partitions are
-	// reassigned immediately instead of after the session timeout.
+	// Close commits stored offsets and leaves the group cleanly.
 	if err := c.Close(); err != nil {
 		log.Error("closing consumer", "err", err)
 	}
@@ -92,19 +110,13 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	return runErr
 }
 
-func handle(msg *kafka.Message, log *slog.Logger) error {
+func decode(msg *kafka.Message) (models.Review, error) {
 	var review models.Review
 	if err := json.Unmarshal(msg.Value, &review); err != nil {
-		return fmt.Errorf("unmarshal review: %w", err)
+		return models.Review{}, fmt.Errorf("unmarshal review: %w", err)
 	}
-	if review.ID == "" || review.ListingID == "" {
-		return errors.New("review is missing id or listing_id")
+	if err := review.Validate(); err != nil {
+		return models.Review{}, err
 	}
-	log.Debug("consumed review",
-		"review_id", review.ID,
-		"listing_id", review.ListingID,
-		"date", review.Date,
-		"partition", msg.TopicPartition.Partition,
-		"offset", msg.TopicPartition.Offset)
-	return nil
+	return review, nil
 }

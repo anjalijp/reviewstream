@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -24,9 +25,8 @@ const (
 	flushTimeout  = 30 * time.Second
 )
 
-// Run reads the CSV and produces one message per review. It returns when the file is
-// exhausted or ctx is cancelled, after flushing everything already handed to Kafka.
-// The topic itself is created by the kafka-init service in docker-compose.yaml.
+// Run produces one message per CSV row until EOF or ctx is cancelled.
+// The topic is created by kafka-init.
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	f, err := os.Open(cfg.CSVPath)
 	if err != nil {
@@ -35,7 +35,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	defer f.Close()
 
 	reader := csv.NewReader(f)
-	reader.FieldsPerRecord = -1 // validate column count per row ourselves, so one bad row doesn't stop the run
+	reader.FieldsPerRecord = -1 // check column count per row ourselves
 	header, err := reader.Read()
 	if err != nil {
 		return fmt.Errorf("read csv header: %w", err)
@@ -46,15 +46,14 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	p, err := kafka.NewProducer(&kafka.ConfigMap{
 		"bootstrap.servers": cfg.KafkaBroker,
-		// Idempotence implies acks=all and stops broker-side duplicates when the client retries.
+		// Implies acks=all; client retries cannot create duplicates.
 		"enable.idempotence": true,
 	})
 	if err != nil {
 		return fmt.Errorf("create producer: %w", err)
 	}
 
-	// Produce() is asynchronous: success or failure is only known when the delivery
-	// report arrives on Events(). Count them so the run can report real results.
+	// Produce is async: results arrive as delivery reports on Events().
 	var delivered, failed atomic.Int64
 	reportsDone := make(chan struct{})
 	go func() {
@@ -107,14 +106,13 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 			value, err := json.Marshal(review)
 			if err != nil {
-				return fmt.Errorf("marshal review %s: %w", review.ID, err)
+				return fmt.Errorf("marshal review %d: %w", review.ID, err)
 			}
 
-			// Keying by listing_id sends all reviews of a listing to the same partition,
-			// so they are consumed in order for that listing.
+			// Same listing, same partition: reviews stay ordered per listing.
 			msg := &kafka.Message{
 				TopicPartition: kafka.TopicPartition{Topic: &cfg.KafkaTopic, Partition: kafka.PartitionAny},
-				Key:            []byte(review.ListingID),
+				Key:            []byte(strconv.FormatInt(review.ListingID, 10)),
 				Value:          value,
 			}
 			if err := produce(ctx, p, msg); err != nil {
@@ -150,8 +148,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	return nil
 }
 
-// produce hands a message to the client. If the local queue is full it waits for
-// in-flight messages to drain instead of dropping the message.
+// produce waits for the local queue to drain instead of dropping the message.
 func produce(ctx context.Context, p *kafka.Producer, msg *kafka.Message) error {
 	for {
 		err := p.Produce(msg, nil)

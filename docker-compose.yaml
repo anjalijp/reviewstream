@@ -1,24 +1,20 @@
 name: reviewstream
 
 services:
-  # Single-node Kafka in KRaft mode: the broker manages its own metadata,
-  # so ZooKeeper is no longer needed (it was removed in Kafka 4.0).
-  # Kafka is only reachable inside this Compose network, as kafka:9092.
+  # Single-node Kafka in KRaft mode (no ZooKeeper), reachable only inside this network.
   kafka:
     image: apache/kafka:4.4.0
     environment:
-      # Who this node is and what it does: one node acting as broker and controller.
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      # Ports: 9092 for clients, 9093 for controller traffic.
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
-      # Default is 3 copies, which one broker can't satisfy: consumer groups would never work.
+      # Default is 3, which a single broker cannot satisfy.
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      # Topics must be created on purpose (by kafka-init below), never by a typo.
+      # Only kafka-init creates topics.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
@@ -27,7 +23,7 @@ services:
       retries: 20
       start_period: 10s
 
-  # One-shot setup job: creates the topic, then exits. Safe to run again.
+  # Creates the topic, then exits.
   kafka-init:
     image: apache/kafka:4.4.0
     depends_on:
@@ -38,12 +34,26 @@ services:
       --create --if-not-exists --topic reviews --partitions 3 --replication-factor 1
     restart: "no"
 
-  # The services' defaults (broker kafka:9092, topic "reviews",
-  # group "review-consumer-group") live in internal/config and match this file.
-  # A bare name such as `- LOG_LEVEL` passes your shell's value through if set;
-  # if not set, the service uses its own default.
+  # Schema is applied on first start (empty volume).
+  postgres:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: reviewstream
+      # Never committed: export POSTGRES_PASSWORD in your shell before running Compose.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?export POSTGRES_PASSWORD first}
+      POSTGRES_DB: reviewstream
+    volumes:
+      - ./internal/database/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reviewstream -d reviewstream"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
-  # One-shot job: replays the CSV into Kafka, then exits.
+  # Defaults live in internal/config; a bare `- LOG_LEVEL` passes your shell's value through.
+
+  # Replays the CSV, then exits.
   producer:
     build:
       context: .
@@ -67,7 +77,29 @@ services:
     depends_on:
       kafka-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     environment:
       - LOG_LEVEL
+      - PGPASSWORD=${POSTGRES_PASSWORD:?export POSTGRES_PASSWORD first}
     restart: unless-stopped
     stop_grace_period: 15s
+
+  # http://localhost:8080
+  api:
+    build:
+      context: .
+      args:
+        SERVICE: api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - LOG_LEVEL
+      - PGPASSWORD=${POSTGRES_PASSWORD:?export POSTGRES_PASSWORD first}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
