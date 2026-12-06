@@ -26,7 +26,7 @@ test-integration: ## database tests against a throwaway Postgres
 	GO_IMAGE=$(GO_IMAGE) ./scripts/test-integration.sh
 
 dev-consumer:  ## run the consumer from source on the Compose network (needs `make up`)
-	$(GO_RUN) -it --network reviewstream_default -e KAFKA_BROKER=kafka:9092 -e KAFKA_CONSUMER_GROUP=dev -e LOG_LEVEL=debug \
+	$(GO_RUN) -it --network reviewstream_default -e KAFKA_BROKER=kafka:9092 -e KAFKA_CONSUMER_GROUP=dev -e LOG_LEVEL=debug -e PGPASSWORD="$$POSTGRES_PASSWORD" \
 		$(GO_IMAGE) sh -c "go build -o /tmp/consumer ./cmd/consumer && exec /tmp/consumer"
 
 psql:          ## open a SQL prompt on the reviews database
