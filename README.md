@@ -11,7 +11,8 @@ data/*.csv ──► producer ──► Kafka topic "reviews" ──► consumer
                              keyed by listing_id)          review id)
 ```
 
-Everything runs in Docker. The only port opened on your machine is the API's, 8080.
+Everything runs in Docker. The only port opened on your machine is the API's, 8080, and only on localhost:
+the API has no authentication, so it isn't reachable from other machines on your network.
 
 ## Try it
 
