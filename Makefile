@@ -1,4 +1,4 @@
-.PHONY: up down logs build vet dev-consumer psql
+.PHONY: up down logs build vet test test-integration dev-consumer psql
 
 GO_IMAGE := golang:1.27.4-trixie
 # Runs Go in a container, so only Docker is needed locally.
@@ -18,6 +18,12 @@ build:         ## build all three images
 
 vet:           ## static checks
 	$(GO_RUN) $(GO_IMAGE) go vet ./...
+
+test:          ## unit tests, with the race detector
+	$(GO_RUN) $(GO_IMAGE) go test -race -cover ./...
+
+test-integration: ## database tests against a throwaway Postgres
+	GO_IMAGE=$(GO_IMAGE) ./scripts/test-integration.sh
 
 dev-consumer:  ## run the consumer from source on the Compose network (needs `make up`)
 	$(GO_RUN) -it --network reviewstream_default -e KAFKA_BROKER=kafka:9092 -e KAFKA_CONSUMER_GROUP=dev -e LOG_LEVEL=debug \
