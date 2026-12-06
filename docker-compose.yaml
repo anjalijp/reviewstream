@@ -98,7 +98,7 @@ services:
       - LOG_LEVEL
       - PGPASSWORD=${POSTGRES_PASSWORD:?export POSTGRES_PASSWORD first}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # localhost only: the API has no auth
     restart: unless-stopped
 
 volumes:
