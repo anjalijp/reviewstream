@@ -40,13 +40,7 @@ func (db *DB) UpsertReview(ctx context.Context, r models.Review) error {
 	}
 	_, err = db.pool.Exec(ctx, `
 		INSERT INTO reviews (id, listing_id, review_date, reviewer_id, reviewer_name, comments)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (id) DO UPDATE SET
-			listing_id    = EXCLUDED.listing_id,
-			review_date   = EXCLUDED.review_date,
-			reviewer_id   = EXCLUDED.reviewer_id,
-			reviewer_name = EXCLUDED.reviewer_name,
-			comments      = EXCLUDED.comments`,
+		VALUES ($1, $2, $3, $4, $5, $6)`,
 		r.ID, r.ListingID, date, r.ReviewerID, r.ReviewerName, r.Comments)
 	if err != nil {
 		return fmt.Errorf("upsert review %d: %w", r.ID, err)
